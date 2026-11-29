@@ -19,7 +19,6 @@ Author: Auto-generated for TVMD-GZ-Sim
 
 import rospy
 import numpy as np
-from scipy.spatial.transform import Rotation
 
 from px4_msgs.msg import ActuatorMotors
 from px4_msgs.msg import ActuatorServos
@@ -66,6 +65,64 @@ INERTIA_INV = np.linalg.inv(INERTIA)
 
 
 # ============================================================================
+# 姿態 (四元數) 運算，取代 scipy.spatial.transform.Rotation，不需額外安裝 scipy
+# ============================================================================
+
+class Rotation:
+    """單位四元數 [x, y, z, w] (與 scipy 的 Rotation 介面相同的部分)"""
+
+    def __init__(self, quat):
+        q = np.asarray(quat, dtype=float)
+        self.q = q / np.linalg.norm(q)
+
+    @staticmethod
+    def identity():
+        return Rotation([0.0, 0.0, 0.0, 1.0])
+
+    @staticmethod
+    def from_rotvec(rotvec):
+        """旋轉向量 (軸 * 角度 [rad]) -> 四元數"""
+        rotvec = np.asarray(rotvec, dtype=float)
+        angle = np.linalg.norm(rotvec)
+        if angle < 1e-12:
+            return Rotation.identity()
+        axis = rotvec / angle
+        return Rotation(np.append(axis * np.sin(angle / 2.0), np.cos(angle / 2.0)))
+
+    def __mul__(self, other):
+        """self * other: 先 other 再 self (與 scipy 相同)"""
+        x1, y1, z1, w1 = self.q
+        x2, y2, z2, w2 = other.q
+        return Rotation([
+            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+        ])
+
+    def as_quat(self):
+        """[x, y, z, w]"""
+        return self.q.copy()
+
+    def as_matrix(self):
+        x, y, z, w = self.q
+        return np.array([
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w),     2 * (x * z + y * w)],
+            [2 * (x * y + z * w),     1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w),     2 * (y * z + x * w),     1 - 2 * (x * x + y * y)],
+        ])
+
+    def as_euler(self, seq='xyz'):
+        """[roll, pitch, yaw] [rad] (只支援 scipy 的 'xyz'，即外旋 x-y-z = 內旋 Z-Y-X)"""
+        assert seq == 'xyz'
+        x, y, z, w = self.q
+        roll = np.arctan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+        pitch = np.arcsin(np.clip(2 * (w * y - z * x), -1.0, 1.0))
+        yaw = np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+        return np.array([roll, pitch, yaw])
+
+
+# ============================================================================
 # 輔助函數
 # ============================================================================
 
@@ -102,6 +159,18 @@ def thrust_to_motor_control(thrust: float) -> float:
     不限制在 1 以內，讓 RViz 的推力箭頭長度等於模擬的推力 (超過 1 表示 PX4 的馬達模型推不到這個推力)。
     """
     return max(thrust, 0.0) / THRUST_CL
+
+
+def balanced_hover_thrusts(total_thrust: float) -> np.ndarray:
+    """將總推力分配到各模組 (垂直推力)，使對機體原點的 roll/pitch 力矩為零。
+
+    模組位置對 base_link 不對稱 (H 型機架)，平均分配會產生力矩讓機體翻覆。
+    解 sum(fz) = total, sum(y * fz) = 0, sum(x * fz) = 0 的最小範數解。
+    """
+    A = np.vstack([np.ones(NUM_MODULES), MODULE_POSITIONS[:, 1], MODULE_POSITIONS[:, 0]])
+    b = np.array([total_thrust, 0.0, 0.0])
+    fz, *_ = np.linalg.lstsq(A, b, rcond=None)
+    return fz
 
 
 def compute_body_wrench(thrust_vectors: list) -> dict:
@@ -396,6 +465,12 @@ class DynamicsTestPublisher:
                 'duration': 3.0
             },
         ]
+
+        # 各模組的垂直推力改用平衡分配 (同樣的倍率)，避免懸停時就因力矩不平衡而翻覆
+        hover_fz = balanced_hover_thrusts(HOVER_THRUST)
+        rospy.loginfo("Balanced hover thrusts [N]: " + ", ".join(f"{f:.2f}" for f in hover_fz))
+        for case in test_cases:
+            case['vectors'] = [[v[0], v[1], v[2] / hover * hover_fz[i]] for i, v in enumerate(case['vectors'])]
 
         rospy.loginfo("=" * 60)
         rospy.loginfo("Starting dynamics simulation demo")
