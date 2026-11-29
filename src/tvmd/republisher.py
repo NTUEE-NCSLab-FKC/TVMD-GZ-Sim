@@ -146,8 +146,9 @@ class MetaDataMarker:
     def __init__(self, _num_module: int, origin_z: float = 0.017) -> None:
         # Height of the propeller center above the gimbal pivot, in the propeller (actuator) frame [m]
         self.origin_z = origin_z
-        # Coloring of the thrust arrows: "gradient" (as the pseudo-forces), "magnitude" (thrust / thrust_max) or "module"
-        self.thrust_color_mode = "gradient"
+        # Coloring of the thrust arrows: "rgb" (red -> green -> blue), "gradient" (red -> green, as the pseudo-forces),
+        # "magnitude" (thrust / thrust_max) or "module"
+        self.thrust_color_mode = "rgb"
         # Position of the arrow heads relative to the end of the thrust lines [m]
         self.thrust_head_offset = 0.0
         self.thrust_max = 6.125     # [N]
@@ -308,8 +309,15 @@ class MetaDataMarker:
             return [MetaDataMarker.MODULE_COLORS[aid % len(MetaDataMarker.MODULE_COLORS)]] * n
         if self.thrust_color_mode == "magnitude":
             return [MetaDataMarker.__colormap(length / self.scales / self.thrust_max)] * n
-        # "gradient": the same red -> green gradient as the pseudo-force line strips
-        return [(1.0 - k / n, k / n, 0.0) for k in range(n)]
+        if self.thrust_color_mode == "gradient":
+            # The same red -> green gradient as the pseudo-force line strips
+            return [(1.0 - k / n, k / n, 0.0) for k in range(n)]
+        # "rgb": red (propeller) -> green (middle) -> blue (tip)
+        colors = []
+        for k in range(n):
+            t = 2.0 * k / (n - 1)
+            colors.append((max(1.0 - t, 0.0), 1.0 - abs(1.0 - t), max(t - 1.0, 0.0)))
+        return colors
 
     def update_thrusts(self, thrusts: list, alpha: float = 1.0) -> None:
         n = MetaDataMarker.THRUST_POINTS
@@ -503,7 +511,7 @@ class Republisher:
         self.thrust_cl = float(get_param("thrust_cl", 6.125))
         self.thrust_tf0 = float(get_param("thrust_tf0", 0.0))
         self.marker_data.thrust_max = self.thrust_cl + self.thrust_tf0     # thrust at full throttle
-        self.marker_data.thrust_color_mode = str(get_param("thrust_color_mode", "gradient"))
+        self.marker_data.thrust_color_mode = str(get_param("thrust_color_mode", "rgb"))
         self.marker_data.thrust_head_offset = float(get_param("thrust_head_offset", 0.0))
         head_length = float(get_param("thrust_head_length", 0.03))
         head_diameter = float(get_param("thrust_head_diameter", 0.025))

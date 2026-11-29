@@ -15,8 +15,8 @@
 
   <!-- 動力學模擬頻率 [Hz] -->
   <arg name="rate" default="100"/>
-  <!-- 推力箭頭顏色: gradient, magnitude 或 module -->
-  <arg name="thrust_color_mode" default="gradient"/>
+  <!-- 推力箭頭顏色: rgb (紅 -> 綠 -> 藍), gradient (紅 -> 綠), magnitude 或 module -->
+  <arg name="thrust_color_mode" default="rgb"/>
 
   <include file="$(find tvmd)/launch/display.launch">
     <arg name="thrust_color_mode" value="$(arg thrust_color_mode)"/>
