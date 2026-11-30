@@ -131,6 +131,9 @@ class MetaDataMarker:
     def __get_default_arrow(id) -> Marker:
         marker = Marker()
         marker.header.frame_id = "base_link"
+        # Re-transformed with the latest TF at every Rviz frame, so it moves together with the body
+        # (otherwise it is placed once with the TF at its stamp, and lags/flickers while the body moves)
+        marker.frame_locked = True
         marker.header.stamp = rospy.Time.now()
         marker.ns = "wrench"
         marker.id = id
