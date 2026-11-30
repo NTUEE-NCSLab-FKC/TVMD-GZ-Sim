@@ -404,6 +404,9 @@ class Republisher:
             return [float(v) for v in tags[0].getAttribute(attr).split()]
         if jtype not in ['revolute', 'continuous']:
             return
+        if not joint.getElementsByTagName('parent') or not joint.getElementsByTagName('child'):
+            rospy.logwarn("Joint %s has no parent/child link, its TF is not published" % name)
+            return
         self.joint_kinematics[name] = {
             'parent': joint.getElementsByTagName('parent')[0].getAttribute('link'),
             'child': joint.getElementsByTagName('child')[0].getAttribute('link'),
