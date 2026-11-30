@@ -14,7 +14,7 @@
   <arg name="rate" default="50"/>
   <!-- Low-pass filter time constants for smoother visualization [s], 0 to disable -->
   <arg name="force_filter_tau" default="0.05"/>
-  <arg name="servo_filter_tau" default="0.03"/>
+  <arg name="servo_filter_tau" default="0.1"/>
   <arg name="thrust_color_mode" default="rgb"/>
   <arg name="thrust_head_offset" default="0.0"/>
 

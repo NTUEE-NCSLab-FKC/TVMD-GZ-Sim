@@ -18,7 +18,7 @@
 
   <!-- Low-pass filter time constants for smoother visualization [s], 0 to disable -->
   <arg name="force_filter_tau" default="0.05"/>
-  <arg name="servo_filter_tau" default="0.03"/>
+  <arg name="servo_filter_tau" default="0.1"/>
   <!-- actuator_servos.control -> joint angle: px4, rad (as GZ-Sim), urdf (legacy) -->
   <arg name="servo_mapping" default="px4"/>
   <!-- Starting point of the thrust vectors: height of the propeller center above the gimbal pivot [m] -->

@@ -7,7 +7,7 @@
   <!-- <node name="joint_state_publisher_gui" pkg="joint_state_publisher_gui" type="joint_state_publisher_gui"/> -->
   <arg name="rate" default="50"/>
   <arg name="force_filter_tau" default="0.05"/>
-  <arg name="servo_filter_tau" default="0.03"/>
+  <arg name="servo_filter_tau" default="0.1"/>
   <arg name="servo_mapping" default="px4"/>
   <arg name="force_origin_z" default="0.017"/>
   <arg name="thrust_color_mode" default="rgb"/>

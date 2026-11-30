@@ -502,10 +502,17 @@ class Republisher:
         # First-order low-pass filters for smoother visualization, time constants [s] (0: disabled).
         # They run on every incoming message (before the down-sampling to `rate`), using the PX4 timestamps.
         self.force_tau = float(get_param("force_filter_tau", 0.05))    # pseudo-forces and wrenches
-        self.servo_tau = float(get_param("servo_filter_tau", 0.03))    # gimbal joint angles
+        # Gimbal joint angles and thrust arrows (actuator_servos/motors). These are logged at a low rate
+        # (10 Hz by default), so they are filtered at the publishing rate (`rate`) toward the latest sample,
+        # which interpolates between the samples instead of jumping at each sample.
+        self.servo_tau = float(get_param("servo_filter_tau", 0.1))
         self.last_meta_timestamp = 0
         self.last_servo_timestamp = 0
         self.last_motor_timestamp = 0
+        self.servo_target = {}          # joint index -> latest joint angle [rad]
+        self.thrust_target = None       # latest thrusts [N]
+        self.actuator_snap = False      # jump to the targets (first sample, or a jump in time)
+        self.last_tick = None           # wall time of the last publish_callback()
 
         # Motor model: thrust = c_l * u + Tf0 (ActuatorEffectivenessVTOL_TVMD.hpp)
         self.thrust_cl = float(get_param("thrust_cl", 6.125))
@@ -553,7 +560,8 @@ class Republisher:
 
     def data_update(self, data, mode):
         if mode == "servos":
-            alpha = Republisher.filter_gain(self.servo_tau, data.timestamp, self.last_servo_timestamp)
+            if Republisher.filter_gain(self.servo_tau, data.timestamp, self.last_servo_timestamp) == 1.0:
+                self.actuator_snap = True
             self.last_servo_timestamp = data.timestamp
             # Handle servos: gimbal (idx 0) and actuator (idx 1) for each module
             for i in range(4):
@@ -574,7 +582,8 @@ class Republisher:
                         factor = (joint['max'] - joint['min']) / 2
                         offset = (joint['max'] + joint['min']) / 2
                         target = data.control[ctrl_idx] * factor + offset
-                    self.joint_msg.position[joint_idx] += alpha * (target - self.joint_msg.position[joint_idx])
+                    # Filtered toward the target in publish_callback()
+                    self.servo_target[joint_idx] = target
         else:
             # Handle motors: only prop1 (idx 2) for each module
             for i in range(4):
@@ -588,13 +597,12 @@ class Republisher:
             self.data_update(data, "motors")
 
             # Throttle -> thrust [N], the inverse of tf_inverse_mapping() in ActuatorEffectivenessVTOL_TVMD
-            alpha = Republisher.filter_gain(self.force_tau, data.timestamp, self.last_motor_timestamp)
+            if Republisher.filter_gain(self.servo_tau, data.timestamp, self.last_motor_timestamp) == 1.0:
+                self.actuator_snap = True
             self.last_motor_timestamp = data.timestamp
-            # NaN: disarmed or unused output
-            thrusts = [self.thrust_cl * data.control[i] + self.thrust_tf0 if math.isfinite(data.control[i]) else 0.0
-                for i in range(self.num_modules)]
-            self.marker_data.update_thrusts(thrusts, alpha)
-            self.marker_updated = True
+            # NaN: disarmed or unused output. Filtered toward the target in publish_callback()
+            self.thrust_target = [self.thrust_cl * data.control[i] + self.thrust_tf0 if math.isfinite(data.control[i])
+                else 0.0 for i in range(self.num_modules)]
     
     def servo_listener(self, data: ActuatorServos):
         with self.lock:
@@ -694,11 +702,31 @@ class Republisher:
         if len(self.path_msg.poses) > self.path_max_length:
             del self.path_msg.poses[:len(self.path_msg.poses) - self.path_max_length]
 
+    def __update_actuators(self) -> None:
+        """First-order filter of the gimbal angles and thrusts toward the latest samples, at the publishing rate."""
+        now = rospy.get_time()
+        dt = 0.0 if self.last_tick is None else now - self.last_tick
+        self.last_tick = now
+        if self.actuator_snap or self.servo_tau <= 0.0 or dt <= 0.0 or dt > 0.5:
+            alpha = 1.0
+        else:
+            alpha = 1.0 - math.exp(-dt / self.servo_tau)
+        self.actuator_snap = False
+
+        for joint_idx, target in self.servo_target.items():
+            self.joint_msg.position[joint_idx] += alpha * (target - self.joint_msg.position[joint_idx])
+        if self.thrust_target is not None:
+            self.marker_data.update_thrusts(self.thrust_target, alpha)
+        if self.servo_target or self.thrust_target is not None:
+            # The thrust arrows and the starting points of the pseudo-forces follow the filtered values
+            self.marker_updated = True
+
     def publish_callback(self, event=None):
         # Publish the joint states, the base_link pose, and the markers with the SAME stamp,
         # such that Rviz renders the base_link and the modules (agents) at a consistent time.
         stamp = rospy.Time.now()
         with self.lock:
+            self.__update_actuators()
             self.joint_msg.header.stamp = stamp
             self.pub.publish(self.joint_msg)
 
