@@ -38,9 +38,9 @@
     <param name="thrust_head_length" value="0.03"/>
     <param name="thrust_head_diameter" value="0.025"/>
   </node>
+  <!-- Only the fixed joints (tf_static): republisher.py publishes the moving joints together with base_link -->
   <node name="robot_state_publisher" pkg="robot_state_publisher" type="robot_state_publisher">
-    <!-- Do not throttle joint_states, otherwise the module TFs may fall behind base_link -->
-    <param name="ignore_timestamp" value="true"/>
+    <remap from="joint_states" to="robot_state_publisher/unused_joint_states"/>
   </node>
   <node name="rviz" pkg="rviz" args="-d $(arg rvizconfig)" type="rviz" required="true"/>
 </launch>

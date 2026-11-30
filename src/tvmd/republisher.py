@@ -60,6 +60,30 @@ def get_param(name, value=None):
     else:
         return value
 
+def quaternion_multiply_xyzw(a, b):
+    x1, y1, z1, w1 = a
+    x2, y2, z2, w2 = b
+    return [w1*x2 + x1*w2 + y1*z2 - z1*y2,
+            w1*y2 - x1*z2 + y1*w2 + z1*x2,
+            w1*z2 + x1*y2 - y1*x2 + z1*w2,
+            w1*w2 - x1*x2 - y1*y2 - z1*z2]
+
+
+def quaternion_from_rpy(roll, pitch, yaw):
+    """URDF rpy (fixed axes x, y, z) -> [x, y, z, w]"""
+    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    return [sr*cp*cy - cr*sp*sy, cr*sp*cy + sr*cp*sy, cr*cp*sy - sr*sp*cy, cr*cp*cy + sr*sp*sy]
+
+
+def quaternion_about_axis(angle, axis):
+    """[x, y, z, w]"""
+    n = math.sqrt(sum(a * a for a in axis)) or 1.0
+    s = math.sin(angle / 2) / n
+    return [axis[0] * s, axis[1] * s, axis[2] * s, math.cos(angle / 2)]
+
+
 class MetaDataMarker:
     def __init_pseudo_forces(self) -> None:
         for aid in range(self.num_modules):
@@ -371,6 +395,41 @@ class MetaDataMarker:
 
 
 class Republisher:
+    def __parse_joint_kinematics(self, joint, name, jtype):
+        """parent, child, origin and axis of a revolute/continuous joint, to publish its TF directly"""
+        def vec(tag, attr, default):
+            tags = joint.getElementsByTagName(tag)
+            if len(tags) == 0 or not tags[0].hasAttribute(attr):
+                return default
+            return [float(v) for v in tags[0].getAttribute(attr).split()]
+        if jtype not in ['revolute', 'continuous']:
+            return
+        self.joint_kinematics[name] = {
+            'parent': joint.getElementsByTagName('parent')[0].getAttribute('link'),
+            'child': joint.getElementsByTagName('child')[0].getAttribute('link'),
+            'xyz': vec('origin', 'xyz', [0.0, 0.0, 0.0]),
+            'q_origin': quaternion_from_rpy(*vec('origin', 'rpy', [0.0, 0.0, 0.0])),
+            'axis': vec('axis', 'xyz', [1.0, 0.0, 0.0]),
+        }
+
+    def __joint_transforms(self, stamp) -> list:
+        """TFs of the moving joints, published in the same message as world_frame -> base_link"""
+        transforms = []
+        for idx, name in enumerate(self.joint_msg.name):
+            kin = self.joint_kinematics.get(name)
+            if kin is None:
+                continue
+            t = TransformStamped()
+            t.header.stamp = stamp
+            t.header.frame_id = kin['parent']
+            t.child_frame_id = kin['child']
+            t.transform.translation.x, t.transform.translation.y, t.transform.translation.z = kin['xyz']
+            q = quaternion_multiply_xyzw(kin['q_origin'],
+                                         quaternion_about_axis(self.joint_msg.position[idx], kin['axis']))
+            t.transform.rotation.x, t.transform.rotation.y, t.transform.rotation.z, t.transform.rotation.w = q
+            transforms.append(t)
+        return transforms
+
     def __init_urdf(self, robot):
         # https://github.com/ros/joint_state_publisher/blob/noetic-devel/joint_state_publisher/src/joint_state_publisher/__init__.py
         robot = robot.getElementsByTagName('robot')[0]
@@ -384,6 +443,7 @@ class Republisher:
                     continue
                 name = child.getAttribute('name')
                 self.joint_list.append(name)
+                self.__parse_joint_kinematics(child, name, jtype)
                 if jtype == 'continuous':
                     minval = -math.pi
                     maxval = math.pi
@@ -462,6 +522,7 @@ class Republisher:
         self.lock = threading.Lock()
 
         self.free_joints = {}
+        self.joint_kinematics = {}  # joint name -> parent, child, origin, axis
         self.joint_list = [] # for maintaining the original order of the joints
         self.dependent_joints = get_param("dependent_joints", {})
         self.use_mimic = get_param('use_mimic_tags', True)
@@ -730,8 +791,11 @@ class Republisher:
             self.joint_msg.header.stamp = stamp
             self.pub.publish(self.joint_msg)
 
+            # The body pose and the joint TFs in ONE message with the same stamp: otherwise Rviz may draw the
+            # modules with an older body pose than base_link (robot_state_publisher is a separate hop), and the
+            # modules flicker relative to the body whenever the attitude changes.
             self.baselink_transform.header.stamp = stamp
-            self.broadcaster.sendTransform(self.baselink_transform)
+            self.broadcaster.sendTransform([self.baselink_transform] + self.__joint_transforms(stamp))
 
             self.__append_path(stamp)
             self.path_msg.header.stamp = stamp
